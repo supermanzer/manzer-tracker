@@ -43,8 +43,9 @@ data class BrewInsights(
 
 const val RECENT_DAYS = 30L
 const val TOP_BAG_COUNT = 5
+const val MIN_BAG_BREWS = 5
 const val TOP_CONFIG_COUNT = 3
-const val MIN_CONFIG_BREWS = 5
+const val MIN_CONFIG_BREWS = 3
 
 fun buildBrewInsights(
     brews: List<CoffeeBrew>,
@@ -81,7 +82,8 @@ fun buildBrewInsights(
         keyOf = { brew -> brew.bagId.takeIf { it in bagsById } },
         labelOf = { bagsById.getValue(it).name },
         idOf = { it }
-    ).take(TOP_BAG_COUNT)
+    ).filter { it.count >= MIN_BAG_BREWS } // count is rated brews only
+        .take(TOP_BAG_COUNT)
 
     return BrewInsights(
         brewCount = brews.size,
@@ -313,3 +315,4 @@ private fun bestScoredRecipe(
         source = SuggestionSource.ROASTER_AND_ORIGIN
     )
 }
+

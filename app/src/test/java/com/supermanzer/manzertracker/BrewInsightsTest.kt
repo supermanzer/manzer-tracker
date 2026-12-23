@@ -65,13 +65,26 @@ class BrewInsightsTest {
 
     @Test
     fun top_bags_carry_ids_and_details_for_opening_them() {
-        val result = insights()
+        val enough = listOf(10L to 5, 11L to 4, 20L to 3).flatMap { (bagId, rating) ->
+            List(5) { brew(bagId, 1, rating) }
+        }
+        val result = buildBrewInsights(enough, bags, roasters, null, null, now)
         assertEquals(listOf(10L, 11L, 20L), result.topBags.map { it.id })
         assertEquals(setOf(10L, 11L, 20L), result.topBagDetails.keys)
         assertEquals("Geometry", result.topBagDetails.getValue(10).bag.name)
         assertEquals("Onyx", result.topBagDetails.getValue(10).roaster?.name)
         // Rows that are not a single record cannot be opened.
         assertEquals(listOf<Long?>(null, null), result.byRoaster.map { it.id })
+    }
+
+    @Test
+    fun top_bags_need_five_rated_brews() {
+        val history = List(5) { brew(10, 1, 3) } +
+            List(4) { brew(11, 1, 5) } +                  // four brews: not enough
+            List(4) { brew(20, 1, 5) } + brew(20, 1, null) // unrated brew does not count toward five
+        val result = buildBrewInsights(history, bags, roasters, null, null, now)
+        assertEquals(listOf(10L), result.topBags.map { it.id })
+        assertEquals(setOf(10L), result.topBagDetails.keys)
     }
 
     @Test
@@ -111,10 +124,10 @@ class BrewInsightsTest {
         ratings.map { recipe(temp, 15, ratio, it, method) }
 
     @Test
-    fun top_configs_need_five_rated_brews_and_average_all_of_them() {
+    fun top_configs_need_three_rated_brews_and_average_all_of_them() {
         val result = topBrewConfigs(
-            recipes(200, listOf(5, 5, 5, 5)) +              // four brews: not enough
-                recipes(201, listOf(5, 5, 5, 5, null)) +    // unrated brew does not count toward five
+            recipes(200, listOf(5, 5)) +                    // two brews: not enough
+                recipes(201, listOf(5, 5, null)) +          // unrated brew does not count toward three
                 recipes(205, listOf(5, 4, 4, 4, 3, 4))      // six brews: average of all six
         )
         assertEquals(listOf(205), result.map { it.waterTemp })
@@ -151,8 +164,8 @@ class BrewInsightsTest {
         assertEquals(2L, insights().selectedRoaster?.roasterId)
         assertEquals(1L, insights(selectedRoasterId = 1).selectedRoaster?.roasterId)
         assertEquals(2L, insights(selectedRoasterId = 999).selectedRoaster?.roasterId)
-        // The fixture has too few brews per recipe for anything to qualify.
-        assertEquals(emptyList<Any>(), insights(selectedRoasterId = 1).topConfigs)
+        // Verve has a single rated brew, too few for any recipe to qualify.
+        assertEquals(emptyList<Any>(), insights(selectedRoasterId = 2).topConfigs)
 
         // Onyx's recipes pool across both of its bags; Verve's brews are left out.
         val onyx = listOf(10L, 10L, 10L, 11L, 11L).map { brew(it, 1, 4) } + brew(20, 1, 1)

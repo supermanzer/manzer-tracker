@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import com.supermanzer.manzertracker.data.BrewInsights
+import com.supermanzer.manzertracker.data.MIN_BAG_BREWS
 import com.supermanzer.manzertracker.data.MIN_CONFIG_BREWS
 import com.supermanzer.manzertracker.data.RECENT_DAYS
 import com.supermanzer.manzertracker.ui.components.BagDetail
@@ -169,11 +170,18 @@ private fun InsightsContent(
         RatingBarList(items = insights.byMethod, barColor = markColor)
     }
 
-    ChartCard(title = "Top-rated bags", subtitle = "Out of 5, best ${insights.topBags.size}. Tap a bag for details.") {
-        RatingBarList(
-            items = insights.topBags,
-            barColor = markColor,
-            onItemClick = { item -> item.id?.let(onBagDetailRequested) }
-        )
+    ChartCard(title = "Top-rated bags", subtitle = "Only bags with $MIN_BAG_BREWS+ rated brews appear. Tap a bag for details.") {
+        if (insights.topBags.isEmpty()) {
+            Text(
+                text = "No bag has $MIN_BAG_BREWS rated brews yet.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        } else {
+            RatingBarList(
+                items = insights.topBags,
+                barColor = markColor,
+                onItemClick = { item -> item.id?.let(onBagDetailRequested) }
+            )
+        }
     }
 }
