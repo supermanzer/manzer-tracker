@@ -11,6 +11,7 @@ A personal Android app for tracking the thing Ryan Manzer cares about most: coff
 - **Roasters** — coffee roasting companies (name, location)
 - **Coffee Bags** — individual purchases with origin, variety, process type, roast date, and region
 - **Brews** — individual brewing sessions linked to a bag, capturing method, grind size, water temperature, brew ratio, and personal taste ratings with notes, plus ideas for the next brew that reappear when you next brew the same bag
+- **Suggested starting recipe** — on the first brew of a bag, the form proposes a method, water temperature, grind size, and ratio from your earlier ratings: of the same origin from the same roaster, failing that the same origin, failing that the same roaster. Nothing is filled in until you tap **Apply**
 
 ## Insights
 

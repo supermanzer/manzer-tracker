@@ -78,7 +78,7 @@ app/src/main/java/com/supermanzer/manzertracker/
 │   ├── CoffeeEntities.kt           # @Entity: Roaster, CoffeeBag, CoffeeBrew; BrewMethod enum
 │   ├── CoffeeDao.kt                # @Dao: CRUD + Flow queries for coffee
 │   ├── CoffeeRepository.kt         # The only way ViewModels reach coffee data
-│   └── BrewInsights.kt             # Pure functions that summarise brews for the Insights screen
+│   └── BrewInsights.kt             # Pure functions: Insights summaries and the fresh-bag recipe suggestion
 │
 └── ui/
     ├── navigation/
@@ -639,6 +639,32 @@ StateFlow<BrewInsights?>  →  InsightsScreen draws it
 - **`RatingBarList`** deliberately does *not* use `Canvas`. Bars are `Box`es sized with `fillMaxWidth(fraction)`, so every label and value is real text that scales with font size and is read by TalkBack. Each row shows the brew count beside the average, because an average of one brew should not look as trustworthy as an average of twenty. Passing `onItemClick` makes rows tappable (with a chevron); "Top-rated bags" uses this to open `BagDetail` in a bottom sheet, read-only, by omitting its edit and delete callbacks. A bag needs `MIN_BAG_BREWS` (5) rated brews to be ranked there; until one does, the card says so.
 - **`BrewConfigList`** shows the three best-rated recipes (water temperature, grind size, ratio) for a chosen roaster. It is a ranked list, not a chart, because the recipe itself is what you read. `topBrewConfigs` groups rated brews by that triple and ranks by average, then by how often the recipe was brewed. A recipe needs `MIN_CONFIG_BREWS` (3) rated brews to qualify, and its average covers all of them.
 - **Chart colour** comes from `chartMarkColor()`, not the theme's browns: those are too grey and, in dark mode, fall below the 3:1 contrast needed for graphics.
+
+### 9.11 Suggested Starting Recipe
+
+When a new brew is being added for a bag with no brews yet, the form shows a recipe drawn from other bags. The logic is `suggestBrewParameters` in `data/BrewInsights.kt`, a pure function like `buildBrewInsights`, so `BrewInsightsTest` covers it on the JVM.
+
+**Which brews count.** A brew must belong to another bag and have a rating, a method, and at least one of water temperature, grind size, or ratio. Brews that share all four of method, temperature, grind, and ratio form one recipe.
+
+**Fallback tiers.** The first tier with a qualifying recipe wins:
+
+1. Same roaster and same origin
+2. Same origin, any roaster
+3. Same roaster, any origin
+
+Origins are compared ignoring case and surrounding spaces. A bag without an origin goes straight to the third tier. If no tier qualifies, no card is shown.
+
+**Ranking.** A recipe qualifies if its plain average is at least `MIN_SUGGESTION_AVERAGE` (3.5). Qualifying recipes are ranked by a weighted score:
+
+```
+score = (sum of ratings + 2 × prior) / (number of ratings + 2)
+```
+
+The prior is the mean of all eligible ratings, capped at `SUGGESTION_PRIOR_MEAN` (3.0). It acts like two imaginary extra brews, which pull a small sample toward the middle. With a prior of 3.0, a single 5 scores 3.67, while five 4s score 3.71 and rank higher. The cap keeps the prior below the qualifying average, so brewing a good recipe again never lowers its score. Ties go to the higher count, then the higher average, then the most recent brew.
+
+This differs from "Best recipes by roaster" ([9.10](#910-the-insights-screen)), which requires `MIN_CONFIG_BREWS` rated brews and ranks by plain average. A suggestion has no minimum count, because with a fresh bag some evidence is more useful than none; the card states how many brews it rests on.
+
+**In the form.** `CoffeeBrewForm` computes the suggestion inside `remember`, keyed on its inputs. It is advice, not a default: the fields change only when **Apply** is tapped, and temperature and grind are clamped to the ranges of the pickers. The button reads **Applied** while the fields match.
 
 ---
 
