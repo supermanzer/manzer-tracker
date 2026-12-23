@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.min
 import kotlin.math.abs
 import kotlinx.coroutines.launch
 
@@ -54,33 +55,38 @@ fun WheelNumberPicker(
         snapshotFlow { centeredIndex }.collect { currentOnValueChange(range.first + it) }
     }
 
-    Box(modifier = modifier.height(itemHeight * visibleItems)) {
-        LazyColumn(
-            state = listState,
-            flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
-            // Padding of half the wheel lets the first and last numbers reach the centre.
-            contentPadding = PaddingValues(vertical = itemHeight * (visibleItems / 2)),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            items(range.count()) { index ->
-                val distance = abs(index - centeredIndex)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(itemHeight)
-                        .alpha(if (distance == 0) 1f else if (distance == 1) 0.6f else 0.3f)
-                        .clickable { scope.launch { listState.animateScrollToItem(index) } },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = (range.first + index).toString(),
-                        style = if (distance == 0) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyLarge,
-                        color = if (distance == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
+    // A short window, such as a dialog in landscape, can give the wheel less height than it asks
+    // for. The padding must follow the real height, or numbers come to rest off-centre.
+    BoxWithConstraints(modifier = modifier) {
+        val wheelHeight = min(itemHeight * visibleItems, maxHeight)
+        Box(modifier = Modifier.fillMaxWidth().height(wheelHeight)) {
+            LazyColumn(
+                state = listState,
+                flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
+                // Padding of half the wheel lets the first and last numbers reach the centre.
+                contentPadding = PaddingValues(vertical = ((wheelHeight - itemHeight) / 2).coerceAtLeast(0.dp)),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(range.count()) { index ->
+                    val distance = abs(index - centeredIndex)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(itemHeight)
+                            .alpha(if (distance == 0) 1f else if (distance == 1) 0.6f else 0.3f)
+                            .clickable { scope.launch { listState.animateScrollToItem(index) } },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = (range.first + index).toString(),
+                            style = if (distance == 0) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.bodyLarge,
+                            color = if (distance == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
             }
+            HorizontalDivider(modifier = Modifier.align(Alignment.Center).offset(y = -itemHeight / 2))
+            HorizontalDivider(modifier = Modifier.align(Alignment.Center).offset(y = itemHeight / 2))
         }
-        HorizontalDivider(modifier = Modifier.align(Alignment.Center).offset(y = -itemHeight / 2))
-        HorizontalDivider(modifier = Modifier.align(Alignment.Center).offset(y = itemHeight / 2))
     }
 }
