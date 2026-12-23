@@ -163,3 +163,153 @@ fun <K : Any> averageRatingBy(
                 .thenByDescending { it.count }
                 .thenBy { it.label }
         )
+
+enum class SuggestionSource {
+    ROASTER_AND_ORIGIN,
+    ORIGIN,
+    ROASTER
+}
+
+data class BrewSuggestion(
+    val method: String,
+    val waterTemp: Int?,
+    val grindSize: Int?,
+    val ratio: String?,
+    val averageRating: Double,
+    val brewCount: Int,
+    val source: SuggestionSource,
+    val originLabel: String? = null,
+    val roasterName: String? = null
+)
+
+const val SUGGESTION_PRIOR_WEIGHT = 2.0
+const val SUGGESTION_PRIOR_MEAN = 3.0
+const val MIN_SUGGESTION_AVERAGE = 3.5
+
+private data class RecipeKey(
+    val method: String,
+    val waterTemp: Int?,
+    val grindSize: Int?,
+    val ratio: String?
+)
+
+/**
+ * Suggests starting brew parameters for a fresh bag using confidence-weighted recipe ranking
+ * across fallback tiers: the same roaster and origin, then the same origin, then the same roaster.
+ */
+fun suggestBrewParameters(
+    targetBag: CoffeeBag,
+    brews: List<CoffeeBrew>,
+    bags: List<CoffeeBag>,
+    roasters: List<Roaster>,
+    minAverageRating: Double = MIN_SUGGESTION_AVERAGE,
+    priorWeight: Double = SUGGESTION_PRIOR_WEIGHT
+): BrewSuggestion? {
+    val bagsById = bags.associateBy { it.id }
+    val roastersById = roasters.associateBy { it.id }
+
+    val ratedBrews = brews.filter { brew ->
+        brew.bagId != targetBag.id &&
+            brew.rating != null &&
+            brew.method.isNotBlank() &&
+            (brew.waterTemp != null || brew.grindSize != null || !brew.ratio.isNullOrBlank())
+    }
+    if (ratedBrews.isEmpty()) return null
+
+    // Keep the prior strictly below minAverageRating so higher brew counts never lower a candidate's score.
+    val globalMean = ratedBrews.mapNotNull { it.rating }.average()
+    val priorMean = minOf(globalMean, SUGGESTION_PRIOR_MEAN)
+    val targetOriginKey = targetBag.origin?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val targetOriginLabel = targetBag.origin?.trim()?.takeIf { it.isNotEmpty() }
+    val targetRoasterName = roastersById[targetBag.roasterId]?.name
+
+    val tiers = buildList {
+        if (targetOriginKey != null) {
+            add(
+                SuggestionSource.ROASTER_AND_ORIGIN to ratedBrews.filter { brew ->
+                    val bag = bagsById[brew.bagId]
+                    bag?.roasterId == targetBag.roasterId &&
+                        bag.origin?.trim()?.lowercase() == targetOriginKey
+                }
+            )
+            add(
+                SuggestionSource.ORIGIN to ratedBrews.filter { brew ->
+                    bagsById[brew.bagId]?.origin?.trim()?.lowercase() == targetOriginKey
+                }
+            )
+        }
+        add(
+            SuggestionSource.ROASTER to ratedBrews.filter { brew ->
+                bagsById[brew.bagId]?.roasterId == targetBag.roasterId
+            }
+        )
+    }
+
+    for ((source, tierBrews) in tiers) {
+        if (tierBrews.isEmpty()) continue
+        val winner = bestScoredRecipe(tierBrews, priorMean, priorWeight, minAverageRating)
+        if (winner != null) {
+            return winner.copy(
+                source = source,
+                originLabel = targetOriginLabel,
+                roasterName = targetRoasterName
+            )
+        }
+    }
+    return null
+}
+
+private fun bestScoredRecipe(
+    brews: List<CoffeeBrew>,
+    priorMean: Double,
+    priorWeight: Double,
+    minAverageRating: Double
+): BrewSuggestion? {
+    data class ScoredCandidate(
+        val key: RecipeKey,
+        val average: Double,
+        val count: Int,
+        val score: Double,
+        val latestBrew: Instant
+    )
+
+    val winner = brews
+        .groupBy { brew ->
+            RecipeKey(
+                method = BrewMethod.fromLabel(brew.method)?.label ?: brew.method.trim(),
+                waterTemp = brew.waterTemp,
+                grindSize = brew.grindSize,
+                ratio = brew.ratio?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        }
+        .mapNotNull { (key, group) ->
+            val ratings = group.mapNotNull { it.rating }
+            if (ratings.isEmpty()) return@mapNotNull null
+            val average = ratings.average()
+            if (average < minAverageRating) return@mapNotNull null
+            val score = (ratings.sum() + priorWeight * priorMean) / (ratings.size + priorWeight)
+            ScoredCandidate(
+                key = key,
+                average = average,
+                count = ratings.size,
+                score = score,
+                latestBrew = group.maxOf { it.brewDate }
+            )
+        }
+        .maxWithOrNull(
+            compareBy<ScoredCandidate> { it.score }
+                .thenBy { it.count }
+                .thenBy { it.average }
+                .thenBy { it.latestBrew }
+        ) ?: return null
+
+    return BrewSuggestion(
+        method = winner.key.method,
+        waterTemp = winner.key.waterTemp,
+        grindSize = winner.key.grindSize,
+        ratio = winner.key.ratio,
+        averageRating = winner.average,
+        brewCount = winner.count,
+        source = SuggestionSource.ROASTER_AND_ORIGIN
+    )
+}

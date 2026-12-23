@@ -35,14 +35,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.supermanzer.manzertracker.data.BrewMethod
+import com.supermanzer.manzertracker.data.BrewSuggestion
 import com.supermanzer.manzertracker.data.CoffeeBag
 import com.supermanzer.manzertracker.data.CoffeeBrew
 import com.supermanzer.manzertracker.data.Roaster
+import com.supermanzer.manzertracker.data.SuggestionSource
+import com.supermanzer.manzertracker.data.suggestBrewParameters
 import com.supermanzer.manzertracker.ui.components.DropdownField
 import com.supermanzer.manzertracker.ui.components.WheelPickerField
 import java.time.Instant
@@ -87,6 +91,13 @@ fun CoffeeBrewForm(
             .filter { it.bagId == selectedBag?.id }
             .maxByOrNull { it.brewDate }
             ?.takeIf { !it.nextBrewIdeas.isNullOrBlank() }
+    }
+
+    // Only for a new brew on a fresh bag (no prior brews logged for this bag).
+    val freshBagSuggestion = remember(brew, selectedBag, bags, roasters, previousBrews) {
+        if (brew != null || selectedBag == null) null
+        else if (previousBrews.any { it.bagId == selectedBag.id }) null
+        else suggestBrewParameters(selectedBag, previousBrews, bags, roasters)
     }
 
     Column(
@@ -165,6 +176,23 @@ fun CoffeeBrewForm(
                     Text(text = last.nextBrewIdeas.orEmpty(), style = MaterialTheme.typography.bodyMedium)
                 }
             }
+        }
+
+        freshBagSuggestion?.let { suggestion ->
+            Spacer(modifier = Modifier.height(8.dp))
+            FreshBagSuggestionCard(
+                suggestion = suggestion,
+                isApplied = method == suggestion.method &&
+                    (suggestion.waterTemp == null || waterTemp == suggestion.waterTemp.coerceIn(WaterTempRangeF)) &&
+                    (suggestion.grindSize == null || grindSize == suggestion.grindSize.coerceIn(GrindSizeRange)) &&
+                    (suggestion.ratio == null || ratio == suggestion.ratio),
+                onApply = {
+                    method = suggestion.method
+                    suggestion.waterTemp?.let { waterTemp = it.coerceIn(WaterTempRangeF) }
+                    suggestion.grindSize?.let { grindSize = it.coerceIn(GrindSizeRange) }
+                    suggestion.ratio?.let { ratio = it }
+                }
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -258,6 +286,68 @@ fun CoffeeBrewForm(
             enabled = selectedBag != null && method.isNotBlank()
         ) {
             Text(if (brew == null) "Save Brew" else "Update Brew")
+        }
+    }
+}
+
+@Composable
+private fun FreshBagSuggestionCard(
+    suggestion: BrewSuggestion,
+    isApplied: Boolean,
+    onApply: () -> Unit
+) {
+    val brewCountLabel = "${suggestion.brewCount} ${if (suggestion.brewCount == 1) "brew" else "brews"}"
+    val avgLabel = String.format(Locale.getDefault(), "%.1f", suggestion.averageRating)
+    val basisText = when (suggestion.source) {
+        SuggestionSource.ROASTER_AND_ORIGIN ->
+            "Based on $brewCountLabel of ${suggestion.originLabel ?: "this origin"} " +
+                "by ${suggestion.roasterName ?: "this roaster"} · avg $avgLabel/5"
+        SuggestionSource.ORIGIN ->
+            "Based on $brewCountLabel of ${suggestion.originLabel ?: "this origin"} · avg $avgLabel/5"
+        SuggestionSource.ROASTER ->
+            "Based on $brewCountLabel from ${suggestion.roasterName ?: "this roaster"} · avg $avgLabel/5"
+    }
+    val recipeSummary = listOfNotNull(
+        suggestion.method,
+        suggestion.waterTemp?.let { "$it °F" },
+        suggestion.grindSize?.let { "Grind $it" },
+        suggestion.ratio
+    ).joinToString(" · ")
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer
+        )
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Suggested starting recipe",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                TextButton(
+                    onClick = onApply,
+                    enabled = !isApplied
+                ) {
+                    Text(if (isApplied) "Applied" else "Apply")
+                }
+            }
+            Text(
+                text = recipeSummary,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = basisText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
         }
     }
 }

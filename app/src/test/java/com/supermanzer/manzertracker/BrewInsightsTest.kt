@@ -3,10 +3,13 @@ package com.supermanzer.manzertracker
 import com.supermanzer.manzertracker.data.CoffeeBag
 import com.supermanzer.manzertracker.data.CoffeeBrew
 import com.supermanzer.manzertracker.data.Roaster
+import com.supermanzer.manzertracker.data.SuggestionSource
 import com.supermanzer.manzertracker.data.buildBrewInsights
 import com.supermanzer.manzertracker.data.ratingsOverTime
+import com.supermanzer.manzertracker.data.suggestBrewParameters
 import com.supermanzer.manzertracker.data.topBrewConfigs
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.time.Duration
@@ -156,5 +159,136 @@ class BrewInsightsTest {
         val pooled = buildBrewInsights(onyx, bags, roasters, null, 1, now).topConfigs
         assertEquals(listOf(5), pooled.map { it.count })
         assertEquals(4.0, pooled[0].average, 1e-9)
+    }
+
+    private fun baggedBrew(
+        bagId: Long,
+        rating: Int?,
+        method: String = "V60",
+        temp: Int? = 205,
+        grind: Int? = 15,
+        ratio: String? = "1:16",
+        daysAgo: Long = 1
+    ) = CoffeeBrew(
+        bagId = bagId,
+        brewDate = daysAgo(daysAgo),
+        method = method,
+        waterTemp = temp,
+        grindSize = grind,
+        ratio = ratio,
+        rating = rating
+    )
+
+    @Test
+    fun suggest_prefers_roaster_and_origin_match_with_normalized_origin() {
+        val allBags = listOf(
+            CoffeeBag(id = 100, roasterId = 1, name = "Old Eth", origin = " ethiopia "),
+            CoffeeBag(id = 101, roasterId = 2, name = "Other Eth", origin = "Ethiopia"),
+            CoffeeBag(id = 102, roasterId = 1, name = "Fresh Eth", origin = "Ethiopia")
+        )
+        val history = listOf(
+            baggedBrew(100, rating = 4, method = "v60", temp = 204, grind = 14, ratio = "1:16"),
+            baggedBrew(100, rating = 5, method = "V60", temp = 204, grind = 14, ratio = " 1:16 "),
+            baggedBrew(101, rating = 5, method = "Aeropress", temp = 195, grind = 12, ratio = "1:14"),
+            baggedBrew(101, rating = 5, method = "Aeropress", temp = 195, grind = 12, ratio = "1:14")
+        )
+
+        val suggestion = suggestBrewParameters(allBags[2], history, allBags, roasters)
+        assertNotNull(suggestion)
+        assertEquals(SuggestionSource.ROASTER_AND_ORIGIN, suggestion!!.source)
+        assertEquals("V60", suggestion.method)
+        assertEquals(204, suggestion.waterTemp)
+        assertEquals(14, suggestion.grindSize)
+        assertEquals("1:16", suggestion.ratio)
+        assertEquals(2, suggestion.brewCount)
+        assertEquals(4.5, suggestion.averageRating, 1e-9)
+        assertEquals("Onyx", suggestion.roasterName)
+        assertEquals("Ethiopia", suggestion.originLabel)
+    }
+
+    @Test
+    fun suggest_uses_confidence_weighting_so_consistent_recipes_beat_one_lucky_cup() {
+        val allBags = listOf(
+            CoffeeBag(id = 100, roasterId = 1, name = "Old Col", origin = "Colombia"),
+            CoffeeBag(id = 101, roasterId = 1, name = "Fresh Col", origin = "Colombia")
+        )
+        val history = listOf(
+            // Single lucky 5-star cup: (5 + 2*3.0) / 3 = 3.667
+            baggedBrew(100, rating = 5, temp = 198, grind = 12, ratio = "1:15"),
+            // Consistent 4-star recipe across 5 brews: (20 + 2*3.0) / 7 = 3.714
+            baggedBrew(100, rating = 4, temp = 205, grind = 16, ratio = "1:16"),
+            baggedBrew(100, rating = 4, temp = 205, grind = 16, ratio = "1:16"),
+            baggedBrew(100, rating = 4, temp = 205, grind = 16, ratio = "1:16"),
+            baggedBrew(100, rating = 4, temp = 205, grind = 16, ratio = "1:16"),
+            baggedBrew(100, rating = 4, temp = 205, grind = 16, ratio = "1:16")
+        )
+
+        val suggestion = suggestBrewParameters(allBags[1], history, allBags, roasters)
+        assertNotNull(suggestion)
+        assertEquals(205, suggestion!!.waterTemp)
+        assertEquals(16, suggestion.grindSize)
+        assertEquals(5, suggestion.brewCount)
+    }
+
+    @Test
+    fun suggest_keeps_methods_separate_when_grouping_recipes() {
+        val allBags = listOf(
+            CoffeeBag(id = 100, roasterId = 1, name = "Old", origin = "Kenya"),
+            CoffeeBag(id = 101, roasterId = 1, name = "Fresh", origin = "Kenya")
+        )
+        val history = listOf(
+            baggedBrew(100, rating = 5, method = "V60", temp = 205, grind = 15, ratio = "1:16"),
+            baggedBrew(100, rating = 5, method = "V60", temp = 205, grind = 15, ratio = "1:16"),
+            baggedBrew(100, rating = 4, method = "Aeropress", temp = 205, grind = 15, ratio = "1:16")
+        )
+
+        val suggestion = suggestBrewParameters(allBags[1], history, allBags, roasters)!!
+        assertEquals("V60", suggestion.method)
+        assertEquals(2, suggestion.brewCount)
+        assertEquals(5.0, suggestion.averageRating, 1e-9)
+    }
+
+    @Test
+    fun suggest_falls_back_to_origin_then_roaster_and_skips_low_rated_tiers() {
+        val allBags = listOf(
+            CoffeeBag(id = 100, roasterId = 1, name = "Onyx Ken Low", origin = "Kenya"),
+            CoffeeBag(id = 101, roasterId = 2, name = "Verve Ken High", origin = "Kenya"),
+            CoffeeBag(id = 102, roasterId = 1, name = "Onyx Col High", origin = "Colombia"),
+            CoffeeBag(id = 103, roasterId = 1, name = "Fresh Ken", origin = "Kenya"),
+            CoffeeBag(id = 104, roasterId = 1, name = "Fresh Blend", origin = null)
+        )
+        val history = listOf(
+            // Tier 1 for Fresh Ken is poorly rated (< 3.5), so it should fall back to Tier 2 (Verve Ken).
+            baggedBrew(100, rating = 2, temp = 190, grind = 20, ratio = "1:15"),
+            baggedBrew(101, rating = 5, method = "Espresso", temp = 200, grind = 5, ratio = "1:2"),
+            baggedBrew(102, rating = 4, method = "V60", temp = 206, grind = 15, ratio = "1:16")
+        )
+
+        val originFallback = suggestBrewParameters(allBags[3], history, allBags, roasters)!!
+        assertEquals(SuggestionSource.ORIGIN, originFallback.source)
+        assertEquals("Espresso", originFallback.method)
+        assertEquals(200, originFallback.waterTemp)
+
+        // Fresh Blend has no origin, so it falls back to Tier 3 (Onyx's best qualifying recipe).
+        val roasterFallback = suggestBrewParameters(allBags[4], history, allBags, roasters)!!
+        assertEquals(SuggestionSource.ROASTER, roasterFallback.source)
+        assertEquals("V60", roasterFallback.method)
+        assertEquals(206, roasterFallback.waterTemp)
+    }
+
+    @Test
+    fun suggest_returns_null_when_only_unrated_low_rated_or_empty_param_brews_exist() {
+        val allBags = listOf(
+            CoffeeBag(id = 100, roasterId = 1, name = "Old", origin = "Brazil"),
+            CoffeeBag(id = 101, roasterId = 1, name = "Fresh", origin = "Brazil")
+        )
+        val history = listOf(
+            baggedBrew(100, rating = null),
+            baggedBrew(100, rating = 3, temp = 200, grind = 14, ratio = "1:15"),
+            baggedBrew(100, rating = 5, temp = null, grind = null, ratio = null),
+            baggedBrew(101, rating = 5, temp = 205, grind = 15, ratio = "1:16")
+        )
+
+        assertNull(suggestBrewParameters(allBags[1], history, allBags, roasters))
     }
 }
