@@ -1,7 +1,7 @@
 # BrewBuddy — Developer Architecture Guide
 
 A personal Android application for tracking coffee: roasters, bags, and brews.
-Built with Kotlin, Jetpack Compose, Room, and MVVM architecture.
+Built with Kotlin, Jetpack Compose, Room, Hilt, and MVVM architecture.
 
 ---
 
@@ -16,7 +16,7 @@ Built with Kotlin, Jetpack Compose, Room, and MVVM architecture.
 7. [UI Layer — Navigation](#7-ui-layer--navigation)
 8. [UI Layer — Theming](#8-ui-layer--theming)
 9. [UI Layer — Screens and Compose Patterns](#9-ui-layer--screens-and-compose-patterns)
-10. [Dependency Injection (Manual)](#10-dependency-injection-manual)
+10. [Dependency Injection (Hilt)](#10-dependency-injection-hilt)
 11. [Data Flow: End to End](#11-data-flow-end-to-end)
 12. [Best Practices Audit and Improvement Suggestions](#12-best-practices-audit-and-improvement-suggestions)
 
@@ -47,11 +47,17 @@ All dependency versions are centralized in `gradle/libs.versions.toml` (the Grad
 | **Compose BOM** | Bill of Materials — ensures all Compose libraries use compatible versions without specifying each individually. |
 | **Navigation Compose** | In-app routing between the Coffee and Insights destinations. |
 | **Room** | SQLite ORM. Provides compile-time SQL validation, DAO interfaces, and reactive `Flow`-based queries. |
-| **KSP (Kotlin Symbol Processing)** | Code generator used by Room to create DAO implementation classes at build time. Replaces the older KAPT. |
-| **Lifecycle ViewModel Compose** | Provides the `viewModel()` composable function for retrieving ViewModels scoped to a composition. |
+| **Hilt** | Dependency injection. Generates the code that builds the database, DAO, repository and ViewModels at compile time. |
+| **Hilt Navigation Compose** | Provides `hiltViewModel()`, which retrieves a Hilt-built ViewModel scoped to the current navigation destination. |
+| **KSP (Kotlin Symbol Processing)** | Code generator used by both Room and Hilt at build time. Replaces the older KAPT. |
+| **Lifecycle ViewModel Compose** | Provides the plain `viewModel()` composable. Still declared, though the screens now call `hiltViewModel()`. |
+| **Material Icons Extended** | The wider icon set, for icons such as `Coffee` and `BarChart`. |
+| **JUnit + kotlinx-coroutines-test** | JVM unit tests, including the ViewModel tests. |
 
 **Build tooling:**
-- `compileSdk = 35`, `minSdk = 26` (Android 8.0+)
+- `compileSdk = 35`, `targetSdk = 35`, `minSdk = 26` (Android 8.0+)
+- Hilt needs its Gradle plugin (`com.google.dagger.hilt.android`) as well as the library and the `ksp(...)` compiler.
+- `android.disallowKotlinSourceSets=false` in `gradle.properties` lets KSP register its generated sources alongside AGP's built-in Kotlin support.
 - `isMinifyEnabled = false` on the release build — code shrinking is disabled, which is fine for personal apps but should be enabled before any production release.
 
 ---
@@ -60,14 +66,18 @@ All dependency versions are centralized in `gradle/libs.versions.toml` (the Grad
 
 ```
 app/src/main/java/com/supermanzer/manzertracker/
-├── BrewBuddyApplication.kt         # Application subclass — holds the DB singleton
-├── MainActivity.kt                 # Single activity — theme, bottom navigation bar, NavHost
+├── BrewBuddyApplication.kt         # @HiltAndroidApp — root of the dependency graph
+├── MainActivity.kt                 # @AndroidEntryPoint — theme, bottom navigation bar, NavHost
 │
-├── data/                           # Room data layer
+├── di/
+│   └── DatabaseModule.kt           # Hilt module: how to build AppDatabase and CoffeeDao
+│
+├── data/                           # Data layer
 │   ├── AppDatabase.kt              # @Database declaration, migrations, singleton factory
 │   ├── Converters.kt               # TypeConverters: Instant / LocalDate <-> Long
-│   ├── CoffeeEntities.kt           # @Entity: Roaster, CoffeeBag, CoffeeBrew
+│   ├── CoffeeEntities.kt           # @Entity: Roaster, CoffeeBag, CoffeeBrew; BrewMethod enum
 │   ├── CoffeeDao.kt                # @Dao: CRUD + Flow queries for coffee
+│   ├── CoffeeRepository.kt         # The only way ViewModels reach coffee data
 │   └── BrewInsights.kt             # Pure functions that summarise brews for the Insights screen
 │
 └── ui/
@@ -76,8 +86,9 @@ app/src/main/java/com/supermanzer/manzertracker/
     ├── theme/
     │   ├── Color.kt                # Color constants for the coffee theme and chart marks
     │   ├── Type.kt                 # Typography scale
-    │   └── Theme.kt                # BrewBuddyTheme composable — light and dark color schemes
+    │   └── Theme.kt                # BrewBuddyTheme, color schemes, screen gradient, chart colour
     ├── viewmodels/
+    │   ├── CoffeeUiState.kt        # CoffeeUiState, plus the CoffeeTab and CoffeeFormType enums
     │   ├── CoffeeViewModel.kt      # State + actions for coffee data
     │   └── InsightsViewModel.kt    # Combines the three tables into one BrewInsights state
     ├── components/                 # One composable per file
@@ -90,32 +101,47 @@ app/src/main/java/com/supermanzer/manzertracker/
         ├── CoffeeScreen.kt         # Tab host, FAB, bottom sheet orchestration
         ├── CoffeeForms.kt          # CoffeeBrewForm, RoasterForm, CoffeeBagForm
         └── InsightsScreen.kt       # Stat tiles and rating charts
+
+app/src/test/java/com/supermanzer/manzertracker/
+├── BrewInsightsTest.kt             # The pure aggregation functions
+├── CoffeeViewModelTest.kt          # Sheet, tab, save and delete behaviour
+├── InsightsViewModelTest.kt        # Opening and closing the bag detail
+├── FakeCoffeeDao.kt                # In-memory CoffeeDao
+└── MainDispatcherRule.kt           # Stands in for Dispatchers.Main on the JVM
 ```
 
 ---
 
 ## 4. Architecture Pattern (MVVM)
 
-The app follows **MVVM (Model-View-ViewModel)** with a clear separation of concerns across three layers:
+The app follows **MVVM (Model-View-ViewModel)** with a clear separation of concerns:
 
 ```
-┌─────────────────────────────────┐
-│        UI (Compose)             │  Reads StateFlow, calls ViewModel functions
-│  Screens / Components / Forms   │
-└───────────────┬─────────────────┘
-                │ observes / calls
-┌───────────────▼─────────────────┐
-│         ViewModel               │  Holds UI state as StateFlow, launches coroutines
-│  CoffeeViewModel / Insights...  │
-└───────────────┬─────────────────┘
-                │ suspends / collects Flow
-┌───────────────▼─────────────────┐
-│       Data (Room DAOs)          │  SQL queries, returns Flow<T> or suspend fun
-│  CoffeeDao                      │
-└─────────────────────────────────┘
+┌───────────────────────────────────┐
+│           UI (Compose)            │  Draws state, reports events
+│    Screens / Components / Forms   │
+└──────┬─────────────────────▲──────┘
+       │ events              │ state (StateFlow)
+       │ (function calls)    │
+┌──────▼─────────────────────┴──────┐
+│             ViewModel             │  Holds UI state, launches coroutines
+│ CoffeeViewModel / Insights...     │
+└──────┬─────────────────────▲──────┘
+       │ suspend calls       │ Flow<List<T>>
+┌──────▼─────────────────────┴──────┐
+│          CoffeeRepository         │  The app's data API
+└──────┬─────────────────────▲──────┘
+       │                     │
+┌──────▼─────────────────────┴──────┐
+│    CoffeeDao → Room → SQLite      │  SQL queries
+└───────────────────────────────────┘
+
+Hilt builds the lower objects and passes each one into the layer above it.
 ```
 
-**Key principle:** UI never directly calls the DAO. UI never holds raw database objects in local `remember` state for mutation. Instead, the ViewModel is the single source of truth for what data looks like right now.
+**Key principle: unidirectional data flow.** State travels down and events travel up. A composable never edits the data it is showing; it calls a ViewModel function, the ViewModel (or the database behind it) changes, and the new state flows back down. This works because there is exactly one owner for each piece of state, so two parts of the screen cannot disagree about it, and every change has one traceable path.
+
+Each layer knows only about the one directly below it: the UI never touches the repository or DAO, and ViewModels never touch the DAO.
 
 ---
 
@@ -243,6 +269,25 @@ abstract class AppDatabase : RoomDatabase() {
 
 **Names that deliberately still say "manzertracker".** Android identifies an installed app by its `applicationId`, and Room identifies the database by its file name. Changing either would make the rebranded build look like a brand-new app with an empty database. The user-facing name comes from `app_name` in `strings.xml`, which is independent of both.
 
+### 5.5 CoffeeRepository
+
+```kotlin
+class CoffeeRepository @Inject constructor(private val coffeeDao: CoffeeDao) {
+
+    val allRoasters: Flow<List<Roaster>> = coffeeDao.getAllRoasters()
+    // allBags, allBrews likewise
+
+    suspend fun addRoaster(roaster: Roaster) = coffeeDao.insertRoaster(roaster)
+    // add / update / delete for roasters, bags and brews
+}
+```
+
+This is the **repository pattern**: callers ask for "all brews" or "save this brew" without knowing where the data lives. Today every function is a one-line pass-through, which is expected for an app with a single local source. The value is in the seam. Caching, a network sync, or a query that spans several tables would go here, and no ViewModel would change. Both ViewModels also share one data API this way.
+
+The repository holds no state of its own (Room is the source of truth), so it does not need to be a singleton: two instances reading the same DAO behave identically.
+
+It is a concrete class, not an interface. Tests substitute one level lower, by giving a real repository a `FakeCoffeeDao`. An interface would earn its place once there is a second implementation.
+
 ---
 
 ## 6. ViewModel Layer
@@ -250,61 +295,75 @@ abstract class AppDatabase : RoomDatabase() {
 ### 6.1 Purpose
 
 ViewModels bridge the data and UI layers. They:
-- Convert `Flow<T>` from the DAO into `StateFlow<T>` that the UI can `collectAsState()`
-- Launch coroutines for write operations so the UI stays responsive
-- Survive configuration changes (screen rotation) — their lifecycle is scoped to the screen, not the `Activity`
+- Convert `Flow<T>` from the repository into `StateFlow<T>` that the UI can `collectAsState()`
+- Hold UI state, such as the selected tab and the open sheet
+- Expose one function per user action, and launch coroutines for writes so the UI stays responsive
+- Survive configuration changes (screen rotation): they are scoped to the navigation destination, not to the `Activity` instance that rotation destroys
 
 ### 6.2 StateFlow and `stateIn`
 
 ```kotlin
-val allRoasters: StateFlow<List<Roaster>> = coffeeDao.getAllRoasters()
+val allRoasters: StateFlow<List<Roaster>> = repository.allRoasters
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 ```
 
 Breaking this down:
-- `coffeeDao.getAllRoasters()` returns `Flow<List<Roaster>>` — a cold stream from Room
-- `.stateIn(...)` converts it to a `StateFlow` — a **hot** stream that always has a current value
-- `viewModelScope` — the coroutine scope tied to this ViewModel's lifetime
-- `SharingStarted.WhileSubscribed(5000)` — the upstream Flow is only active while there are active subscribers. The `5000` millisecond grace period means it stays alive for 5 seconds after the last subscriber leaves (e.g. screen rotation), preventing a restart if the UI comes back quickly
-- `emptyList()` — the initial value before any database results arrive
+- `repository.allRoasters` is a `Flow<List<Roaster>>`, a cold stream from Room
+- `.stateIn(...)` converts it to a `StateFlow`, a **hot** stream that always has a current value
+- `viewModelScope` is the coroutine scope tied to this ViewModel's lifetime
+- `SharingStarted.WhileSubscribed(5000)` keeps the upstream Flow active only while there are subscribers. The `5000` millisecond grace period means it stays alive for 5 seconds after the last one leaves (e.g. during rotation), preventing a restart if the UI comes back quickly
+- `emptyList()` is the initial value before any database results arrive
+
+UI state that does not come from the database has to be held somewhere writable. `CoffeeViewModel` keeps it in a `SavedStateHandle`, a key-value map that Hilt supplies and that Android writes into the saved instance state `Bundle`:
+
+```kotlin
+val uiState: StateFlow<CoffeeUiState> = savedState.getStateFlow(UI_STATE_KEY, CoffeeUiState())
+
+private fun updateState(transform: (CoffeeUiState) -> CoffeeUiState) {
+    savedState[UI_STATE_KEY] = transform(uiState.value)
+}
+
+fun selectTab(tab: CoffeeTab) = updateState { it.copy(selectedTab = tab) }
+```
+
+The screen gets a read-only `StateFlow` and the write function is private, which is what enforces unidirectional flow: the screen can observe `uiState` but can only change it by calling a function. `copy` replaces the whole immutable object, so observers never see a half-applied change. `CoffeeUiState` implements `Serializable` so that it fits in a `Bundle`.
+
+`InsightsViewModel` uses plain `MutableStateFlow`s for its selections, since nothing is typed there and losing them costs one tap.
 
 ### 6.3 Write Operations
 
 ```kotlin
-fun addRoaster(name: String, location: String? = null) {
+fun addBrew(brew: CoffeeBrew) {
+    dismissSheet()
     viewModelScope.launch {
-        coffeeDao.insertRoaster(Roaster(name = name, location = location))
+        repository.addBrew(brew)
     }
 }
 ```
 
-`viewModelScope.launch` starts a coroutine in the background. The `suspend` DAO function runs off the main thread (Room enforces this). The UI calls `viewModel.addRoaster(...)` and returns immediately — it never blocks.
+`viewModelScope.launch` starts a coroutine, and Room runs the `suspend` DAO function off the main thread. The UI calls `viewModel.addBrew(...)` and returns immediately. Every add and update closes the sheet itself, so "saving closes the form" is a rule in one testable place rather than something each caller must remember.
 
-### 6.4 ViewModelFactory
+`confirmDelete()` receives no entity. It reads `selectedId` and `activeForm` from its own state, then looks the record up with `repository.allBrews.first()` (or bags, or roasters). `first()` reads from the database directly. `allBrews.value` would not be safe here: with `WhileSubscribed`, a `StateFlow` that nobody is collecting still holds its initial empty list.
 
-ViewModels cannot have constructor parameters by default — the Android framework creates them. To pass the DAO in, a factory is used:
+### 6.4 Creating ViewModels with Hilt
 
-```kotlin
-class CoffeeViewModelFactory(private val coffeeDao: CoffeeDao) : ViewModelProvider.Factory {
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        if (modelClass.isAssignableFrom(CoffeeViewModel::class.java)) {
-            @Suppress("UNCHECKED_CAST")
-            return CoffeeViewModel(coffeeDao) as T
-        }
-        throw IllegalArgumentException("Unknown ViewModel class")
-    }
-}
-```
-
-In the UI, this is used as:
+Android creates ViewModels, so a ViewModel with constructor parameters needs a factory. Hilt generates that factory from two annotations, and there is no hand-written `ViewModelProvider.Factory` in the project:
 
 ```kotlin
-val viewModel: CoffeeViewModel = viewModel(
-    factory = CoffeeViewModelFactory(database.coffeeDao())
-)
+@HiltViewModel
+class CoffeeViewModel @Inject constructor(
+    private val repository: CoffeeRepository
+) : ViewModel()
 ```
 
-The `viewModel()` composable from `lifecycle-viewmodel-compose` handles ViewModel scoping to the current composition automatically.
+The screens ask for their ViewModel as a default parameter:
+
+```kotlin
+@Composable
+fun CoffeeScreen(viewModel: CoffeeViewModel = hiltViewModel()) { ... }
+```
+
+`hiltViewModel()` returns the existing instance for the current navigation back stack entry, or has Hilt build one. Because it is a *default* argument, a test or preview can pass a ViewModel in instead.
 
 ---
 
@@ -339,7 +398,8 @@ Scaffold(
 }
 ```
 
-- `popUpTo(startDestination) { saveState = true }`, `launchSingleTop`, and `restoreState` on each `navigate` call keep one copy of each destination and restore its state (selected tab, scroll position) when you come back.
+- `popUpTo(startDestination) { saveState = true }`, `launchSingleTop`, and `restoreState` on each `navigate` call keep one copy of each destination and bring it back as you left it. The selected tab lives in `CoffeeViewModel`, which is retained with the destination; scroll positions are restored from saved instance state.
+- Each `composable(...)` destination is its own ViewModel scope, which is what `hiltViewModel()` attaches to. `MainActivity` must be annotated `@AndroidEntryPoint` for that to work.
 - `consumeWindowInsets(innerPadding)` matters because `CoffeeScreen` has its own `Scaffold` for the FAB. Without it the inner Scaffold would pad for the system bars a second time.
 
 > Material guidance suggests a navigation bar for three to five destinations. Two is below that; it is used here because the two sections are genuinely separate jobs (recording vs. reviewing).
@@ -375,43 +435,69 @@ fun BrewBuddyTheme(
 
 ### 8.2 Theme vs. Gradient Backgrounds
 
-The `MaterialTheme.colorScheme.background` color provides the base. But `CoffeeScreen` **also** applies a `Brush.linearGradient` directly to a `Box` modifier:
+The `MaterialTheme.colorScheme.background` color provides the base. Both screens **also** paint a gradient over it, from a helper in `Theme.kt`:
 
 ```kotlin
-val coffeeGradient = Brush.linearGradient(colors = listOf(CoffeeLightGradient1, CoffeeLightGradient2))
+@Composable
+fun coffeeGradient(darkTheme: Boolean = isSystemInDarkTheme()): Brush = ...
 
-Box(modifier = Modifier.fillMaxSize().background(coffeeGradient)) { ... }
+Box(modifier = Modifier.fillMaxSize().background(coffeeGradient())) { ... }
 ```
 
-This is separate from the theme — the theme handles component colors (buttons, cards, text), while the gradient handles the raw screen backdrop. Cards use `alpha = 0.9f` on their surface color to let the gradient show through slightly.
+This is separate from the color scheme: the scheme handles component colors (buttons, cards, text), while the gradient handles the screen backdrop, with light and dark variants. The list cards use `alpha = 0.9f` on their surface color to let the gradient show through slightly.
 
 ---
 
 ## 9. UI Layer — Screens and Compose Patterns
 
-### 9.1 Composable State in Screens
+### 9.1 Where State Lives
 
-`CoffeeScreen` orchestrates everything on screen. Understanding its state variables is key:
+The question to ask about any piece of state is: *what must it survive?*
 
-```kotlin
-var activeForm by remember { mutableStateOf(CoffeeFormType.NONE) }
-var selectedBrew by remember { mutableStateOf<CoffeeBrew?>(null) }
-var selectedTab by remember { mutableStateOf(CoffeeTab.BREWS) }
-var showDeleteDialog by remember { mutableStateOf<Any?>(null) }
-```
+| Holder | Recomposition | Rotation | Process death | Used for |
+|---|---|---|---|---|
+| `remember` | Yes | No | No | Throwaway UI details, e.g. whether a dropdown is open |
+| `rememberSaveable` | Yes | Yes | Saved | Half-typed form input, open date and wheel pickers |
+| ViewModel `StateFlow` | Yes | Yes | No | Insights selections |
+| `SavedStateHandle` in the ViewModel | Yes | Yes | Saved | Selected tab, open sheet, selected record, delete confirmation |
+| Room | Yes | Yes | Yes | The records themselves |
 
-- `remember { mutableStateOf(...) }` — `remember` keeps state across recompositions. Without it, every recomposition would reset the value. `mutableStateOf` creates an observable value — when it changes, any composable reading it is automatically scheduled for recomposition.
-- `by` is a Kotlin property delegate. It unwraps the `MutableState<T>` so you write `activeForm = X` instead of `activeForm.value = X`.
+- **Recomposition** is Compose re-running a function. A plain local variable would be reset every time; `remember` keeps the value for as long as the composable stays in the composition.
+- **Rotation** destroys and recreates the `Activity`, and the composition with it. A ViewModel survives because Android holds it outside the `Activity` instance. `rememberSaveable` survives by writing its value into the saved instance state `Bundle` and reading it back.
+- **Process death** is Android reclaiming a backgrounded app's memory. The ViewModel goes with the process. The `Bundle` is held by the system, so it comes back.
 
-### 9.2 Form Type Enum as a State Machine
+`rememberSaveable` can only store what a `Bundle` can hold (primitives, strings, serializable objects). That is why the forms save `selectedBagId` and look the `CoffeeBag` up from the current list.
+
+> **Keep the two halves together.** The form *fields* use `rememberSaveable` and the flag that says a form is open (`activeForm`) is in `SavedStateHandle`, so both survive the same things. When the flag was held only in memory, process death closed the sheet but kept the fields, and the abandoned draft reappeared the next time that form was opened, where "Update" would write it to the database. To test this, background the app and run `adb shell am kill <applicationId>`; rotation will not reveal it.
+
+`by` is a Kotlin property delegate used throughout: it unwraps `MutableState<T>` or `State<T>`, so you write `ratio = it` instead of `ratio.value = it`.
+
+### 9.2 `CoffeeUiState` as a State Machine
 
 ```kotlin
 enum class CoffeeFormType {
     NONE, BREW, ROASTER, BAG, BREW_DETAIL, EDIT_BREW, EDIT_BAG, EDIT_ROASTER, BAG_DETAIL, ROASTER_DETAIL
 }
+
+data class CoffeeUiState(
+    val selectedTab: CoffeeTab = CoffeeTab.BREWS,
+    val activeForm: CoffeeFormType = CoffeeFormType.NONE,
+    val selectedId: Long? = null,
+    val confirmingDelete: Boolean = false
+)
 ```
 
-`activeForm` acts as a simple state machine. When it's `NONE`, no bottom sheet is shown. When it changes to any other value, the `ModalBottomSheet` renders and a `when` expression selects which form to display inside it. This approach puts all the sheet logic in one place.
+`activeForm` is a simple state machine, and the ViewModel owns the transitions: `showBrewDetail(brew)` opens a detail sheet, `editSelected()` swaps it for the matching edit form, `dismissSheet()` returns to `NONE`. When it is anything but `NONE`, the screen shows a `ModalBottomSheet` and a `when` expression picks its contents.
+
+Keeping these four values in one object means they change together. Opening a sheet sets the form, sets the ID and clears any pending delete confirmation in a single update.
+
+The state holds a record's **ID**, not the entity. The screen resolves it on each recomposition:
+
+```kotlin
+val selectedBrew = brews.find { it.id == uiState.selectedId }
+```
+
+A stored copy of the entity would go stale after an edit. An ID always draws the current database row, and if the row is gone the `?.let` simply draws nothing. One `selectedId` serves all three record types because `activeForm` says which it is.
 
 ### 9.3 ModalBottomSheet
 
@@ -420,23 +506,25 @@ val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
 if (activeForm != CoffeeFormType.NONE) {
     ModalBottomSheet(
-        onDismissRequest = {
-            activeForm = CoffeeFormType.NONE
-            selectedBrew = null
-        },
+        onDismissRequest = viewModel::dismissSheet,
         sheetState = sheetState
     ) {
-        when (activeForm) {
-            CoffeeFormType.BREW -> CoffeeBrewForm(...)
-            ...
+        key(uiState.selectedId) {
+            when (activeForm) {
+                CoffeeFormType.BREW -> CoffeeBrewForm(...)
+                ...
+            }
         }
     }
 }
 ```
 
-- `rememberModalBottomSheetState(skipPartiallyExpanded = true)` — the sheet opens fully expanded immediately rather than stopping at a half-open position.
-- `onDismissRequest` fires when the user swipes the sheet down or taps outside it. This resets `activeForm` to `NONE`, which removes the sheet from the composition.
-- The sheet is conditionally included in the composition (`if (activeForm != NONE)`). When `activeForm` returns to `NONE`, Compose removes the sheet entirely from the tree — it is not just hidden.
+- `rememberModalBottomSheetState(skipPartiallyExpanded = true)` opens the sheet fully expanded rather than stopping half way.
+- `onDismissRequest` fires when the user swipes the sheet down or taps outside it. It asks the ViewModel to reset the state, which removes the sheet from the composition.
+- The sheet is conditionally *included* in the composition. When `activeForm` returns to `NONE`, Compose removes it from the tree; it is not just hidden.
+- `key(selectedId)` makes the contents for one record a different identity from the contents for another, so a form's saved input cannot be restored into the wrong record.
+
+The delete `AlertDialog` follows the same pattern, shown while `uiState.confirmingDelete` is true.
 
 ### 9.4 collectAsState — Subscribing to StateFlow
 
@@ -480,10 +568,10 @@ LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
 
 ### 9.7 Forms: Controlled Inputs
 
-Forms use the "controlled input" pattern — each field's value is a `remember`'d state variable, and `onValueChange` updates it:
+Forms use the "controlled input" pattern: each field's value is a state variable, and `onValueChange` updates it:
 
 ```kotlin
-var ratio by remember { mutableStateOf(brew?.ratio ?: "1:15") }
+var ratio by rememberSaveable { mutableStateOf(brew?.ratio ?: "1:15") }
 
 OutlinedTextField(
     value = ratio,
@@ -492,7 +580,9 @@ OutlinedTextField(
 )
 ```
 
-The field's displayed value is always derived from state, never from the TextField's internal state. This makes it easy to pre-populate fields for editing (pass in the existing entity) and to validate or transform input before saving.
+The field's displayed value is always derived from state, never from the TextField's internal state. This makes it easy to pre-populate fields for editing (pass in the existing entity) and to validate or transform input before saving. `rememberSaveable` rather than `remember` is what lets half-typed input survive rotation ([9.1](#91-where-state-lives)).
+
+The forms do not know about the ViewModel. They receive data as parameters and report the result through `onSave`. This is **state hoisting** at the form level: the draft stays inside the form, because nothing else needs it, while the decision about what saving *does* is lifted to the caller.
 
 ### 9.8 ExposedDropdownMenuBox
 
@@ -501,13 +591,13 @@ The "Select Coffee Bag" dropdown uses Material3's exposed dropdown:
 ```kotlin
 ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !expanded }) {
     OutlinedTextField(
-        value = selectedBag?.name ?: "Select Coffee Bag",
+        value = selectedBag?.let { ... } ?: "Select Coffee Bag",   // "Roaster - Bag name"
         readOnly = true,
         modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable).fillMaxWidth()
     )
     ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
         bags.forEach { bag ->
-            DropdownMenuItem(text = { Text(bag.name) }, onClick = { selectedBag = bag; expanded = false })
+            DropdownMenuItem(text = { ... }, onClick = { selectedBagId = bag.id; expanded = false })
         }
     }
 }
@@ -519,7 +609,7 @@ ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = !exp
 
 The `ui/components/` package provides `DropdownField<T>`, a generic wrapper around the exposed dropdown above for fields with a fixed set of choices. The brew form uses it for Brew Method (the `BrewMethod` enum's labels) and Rating (1–5, or None). It is *stateless* about the selection — the caller owns `selected` and receives `onSelected` — and only keeps its own open/closed flag. This is **state hoisting**.
 
-`WheelNumberPicker` is a scrolling number wheel, which Compose does not ship. It is a `LazyColumn` with `rememberSnapFlingBehavior`, so a fling always settles with one number centred; `derivedStateOf` works out which item is nearest the centre, and `snapshotFlow` reports it to the caller. `WheelPickerField` wraps it as a form input: a read-only field that opens the wheel in a dialog and reports the value only on OK. The brew form uses it for Water Temp (150–212 °F) and Grind Size (1–30).
+`WheelNumberPicker` is a scrolling number wheel, which Compose does not ship. It is a `LazyColumn` with `rememberSnapFlingBehavior`, so a fling always settles with one number centred; `derivedStateOf` works out which item is nearest the centre, and `snapshotFlow` reports it to the caller. `WheelPickerField` wraps it as a form input: a read-only field that opens the wheel in a dialog and reports the value only on OK. The brew form uses it for Water Temp (150–212 °F) and Grind Size (1–30). Its open flag and pending number use `rememberSaveable`, so an open dialog is not lost to rotation.
 
 It also provides two low-level composables used throughout detail views:
 
@@ -533,7 +623,7 @@ These follow the **slot API pattern**: the `content` lambda accepts a `@Composab
 `InsightsScreen` is read-only and follows a stricter version of the same MVVM flow: all the arithmetic lives outside Compose.
 
 ```
-Room Flows (brews, bags, roasters) + selected bag + selected roaster
+Repository Flows (brews, bags, roasters) + selected bag + selected roaster
         │  combine
         ▼
 buildBrewInsights(...)   ← pure function in data/BrewInsights.kt, unit-tested on the JVM
@@ -542,7 +632,8 @@ buildBrewInsights(...)   ← pure function in data/BrewInsights.kt, unit-tested 
 StateFlow<BrewInsights?>  →  InsightsScreen draws it
 ```
 
-- **One state object.** The ViewModel exposes a single `BrewInsights` rather than several flows, so the screen always draws a consistent snapshot. It is `null` until the first read arrives, which lets the screen tell "loading" from "no data".
+- **One state object.** The ViewModel exposes the chart data as a single `BrewInsights` rather than several flows, so the screen always draws a consistent snapshot. It is `null` until the first read arrives, which lets the screen tell "loading" from "no data".
+- **Selections in the ViewModel.** The chosen bag and roaster, and `detailBagId` (which bag's detail sheet is open), are `MutableStateFlow`s. They survive rotation, but not process death.
 - **Pure aggregation.** `buildBrewInsights` takes lists and returns a data class. It needs no Android classes, so `BrewInsightsTest` covers it without an emulator.
 - **`RatingLineChart`** is drawn on a `Canvas`: a fixed 1–5 y-axis (so charts for different bags are comparable), a real time x-axis, 2dp line, and markers on a ring of the card colour. `pointerInput` + `detectTapGestures` selects the nearest point, and a `semantics` description gives screen readers a text summary.
 - **`RatingBarList`** deliberately does *not* use `Canvas`. Bars are `Box`es sized with `fillMaxWidth(fraction)`, so every label and value is real text that scales with font size and is read by TalkBack. Each row shows the brew count beside the average, because an average of one brew should not look as trustworthy as an average of twenty. Passing `onItemClick` makes rows tappable (with a chevron); "Top-rated bags" uses this to open `BagDetail` in a bottom sheet, read-only, by omitting its edit and delete callbacks.
@@ -551,24 +642,38 @@ StateFlow<BrewInsights?>  →  InsightsScreen draws it
 
 ---
 
-## 10. Dependency Injection (Manual)
+## 10. Dependency Injection (Hilt)
 
-The app uses manual dependency injection rather than a framework like Hilt. Here is the chain:
+**Dependency injection** means a class receives the objects it needs instead of creating or looking them up itself. `CoffeeViewModel` asks for a `CoffeeRepository` in its constructor and does not care how one is made. That is why the app can hand it a Room-backed DAO and a test can hand it a fake, with no change to the class.
 
-1. `BrewBuddyApplication` (created by Android at app start) creates the `AppDatabase` lazily:
-   ```kotlin
-   val database: AppDatabase by lazy { AppDatabase.getDatabase(this) }
-   ```
-2. `CoffeeScreen` retrieves the application and its database:
-   ```kotlin
-   val database = (context.applicationContext as BrewBuddyApplication).database
-   ```
-3. The ViewModel is instantiated with the DAO:
-   ```kotlin
-   val viewModel: CoffeeViewModel = viewModel(factory = CoffeeViewModelFactory(database.coffeeDao()))
-   ```
+Hilt writes the wiring at compile time, so a missing dependency is a build error rather than a runtime crash. The chain:
 
-This works cleanly for a small app. The downside is that the Screen composable is tightly coupled to `BrewBuddyApplication` — it knows how to resolve its own dependencies rather than receiving them from outside.
+1. `@HiltAndroidApp` on `BrewBuddyApplication` creates the app-wide container.
+2. `di/DatabaseModule.kt` supplies what Hilt cannot construct by itself. Room generates the database and DAO implementations, so there is no constructor to annotate:
+   ```kotlin
+   @Module
+   @InstallIn(SingletonComponent::class)
+   object DatabaseModule {
+
+       @Provides
+       @Singleton
+       fun provideDatabase(@ApplicationContext context: Context): AppDatabase =
+           AppDatabase.getDatabase(context)
+
+       @Provides
+       fun provideCoffeeDao(database: AppDatabase): CoffeeDao = database.coffeeDao()
+   }
+   ```
+3. `CoffeeRepository` has an `@Inject constructor`, so Hilt can build it from the DAO with no module entry.
+4. `@HiltViewModel` ViewModels receive the repository.
+5. `@AndroidEntryPoint` on `MainActivity` lets composables under it call `hiltViewModel()`.
+
+```
+AppDatabase  →  CoffeeDao  →  CoffeeRepository  →  ViewModel  →  Screen
+   (module)       (module)         (@Inject)       (@HiltViewModel)  (hiltViewModel())
+```
+
+`@Singleton` means one database for the life of the process. `provideCoffeeDao` and the repository are unscoped, which is fine because neither holds state. No composable refers to `BrewBuddyApplication`, so screens are no longer tied to how their dependencies are built.
 
 ---
 
@@ -577,30 +682,32 @@ This works cleanly for a small app. The downside is that the Screen composable i
 Here is the complete journey of a "user taps Save Brew" action:
 
 ```
+EVENT GOING UP
 1. User fills out CoffeeBrewForm and taps "Save Brew"
         │
 2. Button onClick calls onSave(CoffeeBrew(...))
-   (onSave lambda is passed in from CoffeeScreen)
         │
-3. CoffeeScreen's lambda calls: viewModel.addBrew(brew)
+3. onSave is viewModel::addBrew, passed in from CoffeeScreen
         │
-4. CoffeeViewModel.addBrew launches a coroutine:
-   viewModelScope.launch { coffeeDao.insertBrew(brew) }
+4. CoffeeViewModel.addBrew:
+     a. dismissSheet()  → uiState.activeForm = NONE → the sheet leaves the composition
+     b. viewModelScope.launch { repository.addBrew(brew) }
         │
-5. Room executes INSERT on background thread
+5. CoffeeRepository calls coffeeDao.insertBrew(brew)
         │
-6. Room's Flow for getAllBrews() emits a new List<CoffeeBrew>
+6. Room executes INSERT on a background thread
+
+STATE COMING DOWN
+7. Room's Flow for getAllBrews() emits a new List<CoffeeBrew>
         │
-7. allBrews StateFlow in ViewModel emits the new list
+8. It arrives through repository.allBrews at the ViewModel's allBrews StateFlow
         │
-8. collectAsState() in CoffeeScreen receives new value
+9. collectAsState() in CoffeeScreen receives the new value
         │
-9. Compose schedules recomposition
-        │
-10. LazyColumn re-renders with the new brew at the top
+10. Compose recomposes, and the LazyColumn shows the new brew at the top
 ```
 
-No manual refresh, no callbacks up the chain — the Flow/StateFlow pipeline handles propagation automatically.
+No manual refresh, no callbacks carrying results back: the Flow/StateFlow pipeline propagates the change. Note that the screen never adds the brew to its own list. It waits for the database to report it, so what is shown is what was stored. The Insights screen reads the same flows through the same repository, so its figures include the new brew too.
 
 ---
 
@@ -617,14 +724,13 @@ The following items range from quick wins to more significant refactors. They ar
 The database uses explicit `Migration` objects and no destructive fallback. Keep it that way: every `version` bump needs a matching migration, even a no-op one, or the app will crash on launch for existing installs.
 
 ```kotlin
-private val MIGRATION_4_5 = object : Migration(4, 5) {
+private val MIGRATION_5_6 = object : Migration(5, 6) {
     override fun migrate(db: SupportSQLiteDatabase) {
-        db.execSQL("DROP TABLE IF EXISTS workout_sets")
-        ...
+        db.execSQL("ALTER TABLE coffee_brews ADD COLUMN nextBrewIdeas TEXT")
     }
 }
 Room.databaseBuilder(...)
-    .addMigrations(MIGRATION_3_4, MIGRATION_4_5)
+    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
     .build()
 ```
 
@@ -632,45 +738,11 @@ Room.databaseBuilder(...)
 
 ### 12.2 Medium Priority
 
-**B. Extract a Repository layer**
+**B. Extract a Repository layer — done.** `data/CoffeeRepository.kt` is now the only route from the ViewModels to the DAO, which gives both ViewModels one data API and a single place for any future caching or sync ([5.5](#55-coffeerepository)).
 
-ViewModels currently call DAOs directly. Introducing a repository class between them yields several benefits: the ViewModel becomes testable without a real database, the data-access logic can be shared between ViewModels, and caching or offline-first logic can be added in one place.
+**C. Replace manual `ViewModelFactory` with Hilt — done.** The factories and the `Application` cast are gone: ViewModels are `@HiltViewModel`, screens call `hiltViewModel()`, and `di/DatabaseModule.kt` describes the two objects Room builds ([10](#10-dependency-injection-hilt)).
 
-```kotlin
-class CoffeeRepository(private val coffeeDao: CoffeeDao) {
-    val allRoasters = coffeeDao.getAllRoasters()
-    suspend fun addRoaster(name: String, location: String?) =
-        coffeeDao.insertRoaster(Roaster(name = name, location = location))
-}
-```
-
-**C. Replace manual `ViewModelFactory` with Hilt**
-
-The manual factory pattern requires boilerplate for every ViewModel. Hilt (Google's recommended DI framework for Android) generates the factory automatically and handles the `Application` / `Activity` / `Fragment` scope graph:
-
-```kotlin
-// With Hilt
-@HiltViewModel
-class CoffeeViewModel @Inject constructor(private val coffeeRepo: CoffeeRepository) : ViewModel()
-
-// In composable — factory is auto-generated
-val viewModel: CoffeeViewModel = hiltViewModel()
-```
-
-**D. Move UI state (form state, selected item) into ViewModel**
-
-Currently, the "which item is selected" and "which form is active" state lives in the Screen composable (`remember { mutableStateOf(...) }`). This state is lost on screen rotation. Moving it into the ViewModel (which survives rotation) provides a better user experience:
-
-```kotlin
-// In ViewModel
-private val _activeForm = MutableStateFlow(CoffeeFormType.NONE)
-val activeForm: StateFlow<CoffeeFormType> = _activeForm.asStateFlow()
-
-fun showBrewDetail(brew: CoffeeBrew) {
-    _selectedBrew.value = brew
-    _activeForm.value = CoffeeFormType.BREW_DETAIL
-}
-```
+**D. Move UI state into the ViewModel — done.** The tab, sheet, selection and delete confirmation are a `CoffeeUiState` in `CoffeeViewModel`, and the Insights bag sheet is in `InsightsViewModel`; form input uses `rememberSaveable`. New ViewModel unit tests cover this behaviour ([9.1](#91-where-state-lives)).
 
 ---
 
@@ -686,19 +758,24 @@ Change `exportSchema = false` to `exportSchema = true` and commit the generated 
 
 **G. Add `contentDescription` strings to resource file**
 
-All `Icon` composables use hardcoded English strings for `contentDescription`. These should be moved to `strings.xml` for proper localization support and to make them accessible to screen readers.
+`Icon` composables that have a `contentDescription` use hardcoded English strings. Moving them to `strings.xml` would allow them, and what screen readers announce, to be localized.
 
 **H. `BagDetail` is missing a brews count / brew history link**
 
 The `BAG_DETAIL` bottom sheet shows bag metadata but provides no way to see which brews used that bag. A natural improvement would be a "Brews using this bag" section showing filtered brew items.
 
-**I. Few tests**
+**I. Gaps in testing**
 
-Only the Insights aggregation (`BrewInsightsTest`) is covered. Consider adding:
-- Room DAO tests using `Room.inMemoryDatabaseBuilder` (run on device/emulator)
-- ViewModel unit tests using `kotlinx-coroutines-test` and a fake DAO
-- Compose UI tests for critical flows using `ComposeTestRule`
+JVM unit tests now cover the Insights aggregation (`BrewInsightsTest`) and both ViewModels (`CoffeeViewModelTest`, `InsightsViewModelTest`). The ViewModel tests rest on two helpers:
+
+- `FakeCoffeeDao` keeps each table in a `MutableStateFlow`, so a real `CoffeeRepository` runs on top of it without Room.
+- `MainDispatcherRule` replaces `Dispatchers.Main`, which does not exist on the JVM, with an unconfined test dispatcher so launched coroutines run immediately.
+
+Still missing:
+- Room DAO and migration tests using `Room.inMemoryDatabaseBuilder` / `MigrationTestHelper` (run on device or emulator). The fake does not cascade deletes, so cascading is untested.
+- Tests of `InsightsViewModel.insights` itself; only the bag detail state is covered there.
+- Compose UI tests for critical flows using `ComposeTestRule`, including whether form input survives recreation.
 
 ---
 
-*This document reflects the codebase as of October 2026. Update it when the schema version increments, new screens are added, or DI is refactored.*
+*This document reflects the codebase as of December 2026. Update it when the schema version increments, new screens are added, or DI is refactored.*

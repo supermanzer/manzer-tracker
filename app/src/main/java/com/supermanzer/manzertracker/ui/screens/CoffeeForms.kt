@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -63,17 +64,20 @@ fun CoffeeBrewForm(
     previousBrews: List<CoffeeBrew> = emptyList(),
     onSave: (CoffeeBrew) -> Unit
 ) {
-    var selectedBag by remember { mutableStateOf(bags.find { it.id == brew?.bagId }) }
+    // rememberSaveable (not remember) so half-typed input survives rotation. A Bundle cannot
+    // hold a CoffeeBag, so the ID is saved and the bag is looked up from it.
+    var selectedBagId by rememberSaveable { mutableStateOf(brew?.bagId) }
+    val selectedBag = bags.find { it.id == selectedBagId }
     // A method saved before the dropdown existed is kept as-is unless it matches a known one.
-    var method by remember {
+    var method by rememberSaveable {
         mutableStateOf(BrewMethod.fromLabel(brew?.method)?.label ?: brew?.method ?: BrewMethod.V60.label)
     }
-    var ratio by remember { mutableStateOf(brew?.ratio ?: "1:15") }
-    var waterTemp by remember { mutableStateOf(brew?.waterTemp ?: 205) }
-    var grindSize by remember { mutableStateOf(brew?.grindSize ?: 15) }
-    var rating by remember { mutableStateOf(brew?.rating) }
-    var notes by remember { mutableStateOf(brew?.notes ?: "") }
-    var nextBrewIdeas by remember { mutableStateOf(brew?.nextBrewIdeas ?: "") }
+    var ratio by rememberSaveable { mutableStateOf(brew?.ratio ?: "1:15") }
+    var waterTemp by rememberSaveable { mutableStateOf(brew?.waterTemp ?: 205) }
+    var grindSize by rememberSaveable { mutableStateOf(brew?.grindSize ?: 15) }
+    var rating by rememberSaveable { mutableStateOf(brew?.rating) }
+    var notes by rememberSaveable { mutableStateOf(brew?.notes ?: "") }
+    var nextBrewIdeas by rememberSaveable { mutableStateOf(brew?.nextBrewIdeas ?: "") }
     var expanded by remember { mutableStateOf(false) }
 
     // Only for a new brew: the latest earlier brew of the selected bag, if it left any ideas.
@@ -133,7 +137,7 @@ fun CoffeeBrewForm(
                             }
                         },
                         onClick = {
-                            selectedBag = bag
+                            selectedBagId = bag.id
                             expanded = false
                         }
                     )
@@ -263,8 +267,8 @@ fun RoasterForm(
     roaster: Roaster? = null,
     onSave: (String, String?) -> Unit
 ) {
-    var name by remember { mutableStateOf(roaster?.name ?: "") }
-    var location by remember { mutableStateOf(roaster?.location ?: "") }
+    var name by rememberSaveable { mutableStateOf(roaster?.name ?: "") }
+    var location by rememberSaveable { mutableStateOf(roaster?.location ?: "") }
 
     Column(
         modifier = Modifier
@@ -308,16 +312,17 @@ fun CoffeeBagForm(
     roasters: List<Roaster>,
     onSave: (Long, String, String?, String?, String?, LocalDate?, String?) -> Unit
 ) {
-    var selectedRoaster by remember { mutableStateOf(roasters.find { it.id == bag?.roasterId }) }
-    var name by remember { mutableStateOf(bag?.name ?: "") }
-    var origin by remember { mutableStateOf(bag?.origin ?: "") }
-    var variety by remember { mutableStateOf(bag?.variety ?: "") }
-    var process by remember { mutableStateOf(bag?.process ?: "") }
-    var roastDate by remember { mutableStateOf(bag?.roastDate) }
-    var region by remember { mutableStateOf(bag?.region ?: "") }
+    var selectedRoasterId by rememberSaveable { mutableStateOf(bag?.roasterId) }
+    val selectedRoaster = roasters.find { it.id == selectedRoasterId }
+    var name by rememberSaveable { mutableStateOf(bag?.name ?: "") }
+    var origin by rememberSaveable { mutableStateOf(bag?.origin ?: "") }
+    var variety by rememberSaveable { mutableStateOf(bag?.variety ?: "") }
+    var process by rememberSaveable { mutableStateOf(bag?.process ?: "") }
+    var roastDate by rememberSaveable { mutableStateOf(bag?.roastDate) }
+    var region by rememberSaveable { mutableStateOf(bag?.region ?: "") }
     var expanded by remember { mutableStateOf(false) }
 
-    var showDatePicker by remember { mutableStateOf(false) }
+    var showDatePicker by rememberSaveable { mutableStateOf(false) }
     val datePickerState = rememberDatePickerState(
         initialSelectedDateMillis = roastDate?.atStartOfDay(ZoneOffset.UTC)?.toInstant()?.toEpochMilli()
     )
@@ -356,7 +361,7 @@ fun CoffeeBagForm(
                     DropdownMenuItem(
                         text = { Text(roaster.name) },
                         onClick = {
-                            selectedRoaster = roaster
+                            selectedRoasterId = roaster.id
                             expanded = false
                         }
                     )

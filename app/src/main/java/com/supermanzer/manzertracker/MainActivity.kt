@@ -25,7 +25,9 @@ import com.supermanzer.manzertracker.ui.navigation.items
 import com.supermanzer.manzertracker.ui.screens.CoffeeScreen
 import com.supermanzer.manzertracker.ui.screens.InsightsScreen
 import com.supermanzer.manzertracker.ui.theme.BrewBuddyTheme
+import dagger.hilt.android.AndroidEntryPoint
 
+@AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

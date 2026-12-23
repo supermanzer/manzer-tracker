@@ -29,7 +29,8 @@ A second tab summarises what you have logged:
 |---|---|
 | Language | Kotlin |
 | UI | Jetpack Compose + Material Design 3 |
-| Architecture | MVVM with ViewModels and StateFlow |
+| Architecture | MVVM with ViewModels, a repository, and StateFlow |
+| Dependency injection | Hilt |
 | Database | Room (local, SQLite-backed) |
 | Async | Kotlin Coroutines + Flow |
 | Navigation | Jetpack Navigation Compose |
@@ -46,19 +47,21 @@ app/src/main/java/com/supermanzer/manzertracker/
 ├── data/
 │   ├── Entities        # Room entities (Roaster, CoffeeBag, CoffeeBrew)
 │   ├── CoffeeDao       # CRUD + Flow queries
+│   ├── CoffeeRepository # Data API used by the ViewModels
 │   ├── BrewInsights    # Pure summary functions for the Insights tab
 │   └── AppDatabase     # Room singleton, version 6
+├── di/                 # Hilt module providing the database and DAO
 ├── ui/
 │   ├── components/     # Cards, detail views, form inputs, and charts, one composable per file
 │   ├── screens/        # CoffeeScreen, its forms, and InsightsScreen
-│   ├── viewmodels/     # CoffeeViewModel, InsightsViewModel
+│   ├── viewmodels/     # CoffeeViewModel, InsightsViewModel, CoffeeUiState
 │   ├── navigation/     # Sealed route definitions for the bottom nav bar
 │   └── theme/          # Color schemes, typography, dark/light theming
 ├── MainActivity.kt
 └── BrewBuddyApplication.kt
 ```
 
-Data flows reactively: Room emits `Flow` updates → ViewModels collect into `StateFlow` → Compose observes and recomposes.
+Data flows reactively: Room emits `Flow` updates → the repository passes them on → ViewModels collect into `StateFlow` → Compose observes and recomposes.
 
 ---
 

@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 
@@ -27,7 +28,7 @@ fun WheelPickerField(
     dialogTitle: String = label,
     valueLabel: (Int) -> String = { it.toString() }
 ) {
-    var showPicker by remember { mutableStateOf(false) }
+    var showPicker by rememberSaveable { mutableStateOf(false) }
 
     Box(modifier = modifier) {
         OutlinedTextField(
@@ -50,7 +51,7 @@ fun WheelPickerField(
     }
 
     if (showPicker) {
-        var pending by remember { mutableStateOf(value.coerceIn(range)) }
+        var pending by rememberSaveable { mutableStateOf(value.coerceIn(range)) }
         AlertDialog(
             onDismissRequest = { showPicker = false },
             title = { Text(dialogTitle) },

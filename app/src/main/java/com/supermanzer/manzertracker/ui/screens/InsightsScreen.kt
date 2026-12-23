@@ -19,14 +19,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.supermanzer.manzertracker.BrewBuddyApplication
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.supermanzer.manzertracker.data.BrewInsights
 import com.supermanzer.manzertracker.data.MIN_CONFIG_BREWS
 import com.supermanzer.manzertracker.data.RECENT_DAYS
@@ -40,19 +35,13 @@ import com.supermanzer.manzertracker.ui.components.StatTile
 import com.supermanzer.manzertracker.ui.theme.chartMarkColor
 import com.supermanzer.manzertracker.ui.theme.coffeeGradient
 import com.supermanzer.manzertracker.ui.viewmodels.InsightsViewModel
-import com.supermanzer.manzertracker.ui.viewmodels.InsightsViewModelFactory
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun InsightsScreen() {
-    val context = LocalContext.current
-    val database = (context.applicationContext as BrewBuddyApplication).database
-    val viewModel: InsightsViewModel = viewModel(
-        factory = InsightsViewModelFactory(database.coffeeDao())
-    )
+fun InsightsScreen(viewModel: InsightsViewModel = hiltViewModel()) {
     val insights by viewModel.insights.collectAsState()
-    var detailBagId by remember { mutableStateOf<Long?>(null) }
+    val detailBagId by viewModel.detailBagId.collectAsState()
 
     Box(
         modifier = Modifier
@@ -73,7 +62,7 @@ fun InsightsScreen() {
                     insights = it,
                     onBagSelected = viewModel::selectBag,
                     onRoasterSelected = viewModel::selectRoaster,
-                    onBagDetailRequested = { detailBagId = it }
+                    onBagDetailRequested = viewModel::showBagDetail
                 )
             }
         }
@@ -81,7 +70,7 @@ fun InsightsScreen() {
 
     // Looked up from current data, so the sheet closes by itself if the bag stops being listed.
     detailBagId?.let { insights?.topBagDetails?.get(it) }?.let { details ->
-        ModalBottomSheet(onDismissRequest = { detailBagId = null }) {
+        ModalBottomSheet(onDismissRequest = viewModel::dismissBagDetail) {
             BagDetail(bag = details.bag, roaster = details.roaster)
         }
     }

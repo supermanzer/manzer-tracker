@@ -1,28 +1,35 @@
 package com.supermanzer.manzertracker.ui.viewmodels
 
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.supermanzer.manzertracker.data.BrewInsights
-import com.supermanzer.manzertracker.data.CoffeeDao
+import com.supermanzer.manzertracker.data.CoffeeRepository
 import com.supermanzer.manzertracker.data.buildBrewInsights
+import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import java.time.Instant
+import javax.inject.Inject
 
-class InsightsViewModel(coffeeDao: CoffeeDao) : ViewModel() {
+@HiltViewModel
+class InsightsViewModel @Inject constructor(repository: CoffeeRepository) : ViewModel() {
 
     private val selectedBagId = MutableStateFlow<Long?>(null)
     private val selectedRoasterId = MutableStateFlow<Long?>(null)
 
+    // The bag whose details sheet is open, if any. Separate from the chart's selectedBagId.
+    private val _detailBagId = MutableStateFlow<Long?>(null)
+    val detailBagId: StateFlow<Long?> = _detailBagId.asStateFlow()
+
     // null until the first database read arrives, so the screen can tell "loading" from "no data".
     val insights: StateFlow<BrewInsights?> = combine(
-        coffeeDao.getAllBrews(),
-        coffeeDao.getAllCoffeeBags(),
-        coffeeDao.getAllRoasters(),
+        repository.allBrews,
+        repository.allBags,
+        repository.allRoasters,
         selectedBagId,
         selectedRoasterId
     ) { brews, bags, roasters, bagId, roasterId ->
@@ -36,14 +43,12 @@ class InsightsViewModel(coffeeDao: CoffeeDao) : ViewModel() {
     fun selectRoaster(roasterId: Long) {
         selectedRoasterId.value = roasterId
     }
-}
 
-class InsightsViewModelFactory(private val coffeeDao: CoffeeDao) : ViewModelProvider.Factory {
-    override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        if (modelClass.isAssignableFrom(InsightsViewModel::class.java)) {
-            @Suppress("UNCHECKED_CAST")
-            return InsightsViewModel(coffeeDao) as T
-        }
-        throw IllegalArgumentException("Unknown ViewModel class")
+    fun showBagDetail(bagId: Long) {
+        _detailBagId.value = bagId
+    }
+
+    fun dismissBagDetail() {
+        _detailBagId.value = null
     }
 }

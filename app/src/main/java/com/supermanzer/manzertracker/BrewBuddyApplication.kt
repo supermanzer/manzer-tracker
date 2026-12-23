@@ -1,8 +1,8 @@
 package com.supermanzer.manzertracker
 
 import android.app.Application
-import com.supermanzer.manzertracker.data.AppDatabase
+import dagger.hilt.android.HiltAndroidApp
 
-class BrewBuddyApplication : Application() {
-    val database: AppDatabase by lazy { AppDatabase.getDatabase(this) }
-}
+// @HiltAndroidApp generates the app-wide dependency container.
+@HiltAndroidApp
+class BrewBuddyApplication : Application()

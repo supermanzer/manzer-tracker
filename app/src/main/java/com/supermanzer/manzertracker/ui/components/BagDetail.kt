@@ -29,6 +29,7 @@ import java.util.Locale
 fun BagDetail(
     bag: CoffeeBag,
     roaster: Roaster?,
+    // passing null here is how we define read-only views
     onEditBag: (() -> Unit)? = null,
     onDeleteBag: (() -> Unit)? = null
 ) {

@@ -29,57 +29,38 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.supermanzer.manzertracker.BrewBuddyApplication
-import com.supermanzer.manzertracker.data.CoffeeBag
-import com.supermanzer.manzertracker.data.CoffeeBrew
-import com.supermanzer.manzertracker.data.Roaster
+import androidx.hilt.navigation.compose.hiltViewModel
 import com.supermanzer.manzertracker.ui.components.BagDetail
 import com.supermanzer.manzertracker.ui.components.BagItem
 import com.supermanzer.manzertracker.ui.components.BrewDetail
 import com.supermanzer.manzertracker.ui.components.BrewItem
 import com.supermanzer.manzertracker.ui.components.RoasterDetail
 import com.supermanzer.manzertracker.ui.components.RoasterItem
+import com.supermanzer.manzertracker.ui.viewmodels.CoffeeFormType
+import com.supermanzer.manzertracker.ui.viewmodels.CoffeeTab
 import com.supermanzer.manzertracker.ui.viewmodels.CoffeeViewModel
-import com.supermanzer.manzertracker.ui.viewmodels.CoffeeViewModelFactory
 import com.supermanzer.manzertracker.ui.theme.coffeeGradient
-
-enum class CoffeeFormType {
-    NONE, BREW, ROASTER, BAG, BREW_DETAIL, EDIT_BREW, EDIT_BAG, EDIT_ROASTER, BAG_DETAIL, ROASTER_DETAIL
-}
-
-enum class CoffeeTab {
-    BREWS, BAGS, ROASTERS
-}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CoffeeScreen() {
-    val context = LocalContext.current
-    val database = (context.applicationContext as BrewBuddyApplication).database
-    val viewModel: CoffeeViewModel = viewModel(
-        factory = CoffeeViewModelFactory(database.coffeeDao())
-    )
+fun CoffeeScreen(viewModel: CoffeeViewModel = hiltViewModel()) {
 
     val brews by viewModel.allBrews.collectAsState()
     val bags by viewModel.allBags.collectAsState()
     val roasters by viewModel.allRoasters.collectAsState()
 
-    var activeForm by remember { mutableStateOf(CoffeeFormType.NONE) }
-    var selectedBrew by remember { mutableStateOf<CoffeeBrew?>(null) }
-    var selectedBag by remember { mutableStateOf<CoffeeBag?>(null) }
-    var selectedRoaster by remember { mutableStateOf<Roaster?>(null) }
-    
-    var selectedTab by remember { mutableStateOf(CoffeeTab.BREWS) }
-    
-    var showDeleteDialog by remember { mutableStateOf<Any?>(null) }
+    val uiState by viewModel.uiState.collectAsState()
+    val selectedTab = uiState.selectedTab
+    val activeForm = uiState.activeForm
+
+    // Resolved from the current lists each time, so an edited record is never shown stale.
+    val selectedBrew = brews.find { it.id == uiState.selectedId }
+    val selectedBag = bags.find { it.id == uiState.selectedId }
+    val selectedRoaster = roasters.find { it.id == uiState.selectedId }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
@@ -88,13 +69,7 @@ fun CoffeeScreen() {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            FloatingActionButton(onClick = {
-                activeForm = when (selectedTab) {
-                    CoffeeTab.BREWS -> CoffeeFormType.BREW
-                    CoffeeTab.BAGS -> CoffeeFormType.BAG
-                    CoffeeTab.ROASTERS -> CoffeeFormType.ROASTER
-                }
-            }) {
+            FloatingActionButton(onClick = viewModel::showNewItemForm) {
                 Icon(Icons.Default.Add, contentDescription = "Add Item")
             }
         }
@@ -124,7 +99,7 @@ fun CoffeeScreen() {
                 CoffeeTab.entries.forEach { tab ->
                     Tab(
                         selected = selectedTab == tab,
-                        onClick = { selectedTab = tab },
+                        onClick = { viewModel.selectTab(tab) },
                         text = { Text(tab.name.lowercase().replaceFirstChar { it.uppercase() }) }
                     )
                 }
@@ -147,10 +122,7 @@ fun CoffeeScreen() {
                                     brew = brew,
                                     bag = bag,
                                     roaster = roaster,
-                                    onClick = {
-                                        selectedBrew = brew
-                                        activeForm = CoffeeFormType.BREW_DETAIL
-                                    }
+                                    onClick = { viewModel.showBrewDetail(brew) }
                                 )
                             }
                         }
@@ -164,10 +136,7 @@ fun CoffeeScreen() {
                                 BagItem(
                                     bag = bag,
                                     roaster = roaster,
-                                    onClick = {
-                                        selectedBag = bag
-                                        activeForm = CoffeeFormType.BAG_DETAIL
-                                    }
+                                    onClick = { viewModel.showBagDetail(bag) }
                                 )
                             }
                         }
@@ -179,10 +148,7 @@ fun CoffeeScreen() {
                             items(roasters, key = { it.id }) { roaster ->
                                 RoasterItem(
                                     roaster = roaster,
-                                    onClick = {
-                                        selectedRoaster = roaster
-                                        activeForm = CoffeeFormType.ROASTER_DETAIL
-                                    }
+                                    onClick = { viewModel.showRoasterDetail(roaster) }
                                 )
                             }
                         }
@@ -193,133 +159,113 @@ fun CoffeeScreen() {
 
         if (activeForm != CoffeeFormType.NONE) {
             ModalBottomSheet(
-                onDismissRequest = { 
-                    activeForm = CoffeeFormType.NONE
-                    selectedBrew = null
-                    selectedBag = null
-                    selectedRoaster = null
-                },
+                onDismissRequest = viewModel::dismissSheet,
                 sheetState = sheetState
             ) {
-                when (activeForm) {
-                    CoffeeFormType.BREW -> CoffeeBrewForm(
-                        bags = bags,
-                        roasters = roasters,
-                        previousBrews = brews,
-                        onSave = { brew ->
-                            viewModel.addBrew(brew)
-                            activeForm = CoffeeFormType.NONE
-                        }
-                    )
-                    CoffeeFormType.EDIT_BREW -> selectedBrew?.let { brew ->
-                        CoffeeBrewForm(
-                            brew = brew,
+                // key() keeps a form's saved input from being restored into a different record.
+                key(uiState.selectedId) {
+                    when (activeForm) {
+                        CoffeeFormType.BREW -> CoffeeBrewForm(
                             bags = bags,
                             roasters = roasters,
-                            onSave = { updatedBrew ->
-                                viewModel.updateBrew(updatedBrew)
-                                activeForm = CoffeeFormType.NONE
-                            }
+                            previousBrews = brews,
+                            onSave = viewModel::addBrew
                         )
-                    }
-                    CoffeeFormType.ROASTER -> RoasterForm(
-                        onSave = { name, location ->
-                            viewModel.addRoaster(name, location)
-                            activeForm = CoffeeFormType.NONE
+                        CoffeeFormType.EDIT_BREW -> selectedBrew?.let { brew ->
+                            CoffeeBrewForm(
+                                brew = brew,
+                                bags = bags,
+                                roasters = roasters,
+                                onSave = viewModel::updateBrew
+                            )
                         }
-                    )
-                    CoffeeFormType.EDIT_ROASTER -> selectedRoaster?.let { roaster ->
-                        RoasterForm(
-                            roaster = roaster,
+                        CoffeeFormType.ROASTER -> RoasterForm(
                             onSave = { name, location ->
-                                viewModel.updateRoaster(roaster.copy(name = name, location = location))
-                                activeForm = CoffeeFormType.NONE
+                                viewModel.addRoaster(name, location)
                             }
                         )
-                    }
-                    CoffeeFormType.BAG -> CoffeeBagForm(
-                        roasters = roasters,
-                        onSave = { roasterId, name, origin, variety, process, roastDate, region ->
-                            viewModel.addCoffeeBag(roasterId, name, origin, variety, process, roastDate, region)
-                            activeForm = CoffeeFormType.NONE
+                        CoffeeFormType.EDIT_ROASTER -> selectedRoaster?.let { roaster ->
+                            RoasterForm(
+                                roaster = roaster,
+                                onSave = { name, location ->
+                                    viewModel.updateRoaster(roaster.copy(name = name, location = location))
+                                }
+                            )
                         }
-                    )
-                    CoffeeFormType.EDIT_BAG -> selectedBag?.let { bag ->
-                        CoffeeBagForm(
-                            bag = bag,
+                        CoffeeFormType.BAG -> CoffeeBagForm(
                             roasters = roasters,
                             onSave = { roasterId, name, origin, variety, process, roastDate, region ->
-                                viewModel.updateCoffeeBag(bag.copy(
-                                    roasterId = roasterId,
-                                    name = name,
-                                    origin = origin,
-                                    variety = variety,
-                                    process = process,
-                                    roastDate = roastDate,
-                                    region = region
-                                ))
-                                activeForm = CoffeeFormType.NONE
+                                viewModel.addCoffeeBag(roasterId, name, origin, variety, process, roastDate, region)
                             }
                         )
-                    }
-                    CoffeeFormType.BREW_DETAIL -> {
-                        selectedBrew?.let { brew ->
-                            val bag = bags.find { it.id == brew.bagId }
-                            val roaster = roasters.find { it.id == bag?.roasterId }
-                            BrewDetail(
-                                brew = brew,
+                        CoffeeFormType.EDIT_BAG -> selectedBag?.let { bag ->
+                            CoffeeBagForm(
                                 bag = bag,
-                                roaster = roaster,
-                                onEditBrew = { activeForm = CoffeeFormType.EDIT_BREW },
-                                onDeleteBrew = { showDeleteDialog = brew }
+                                roasters = roasters,
+                                onSave = { roasterId, name, origin, variety, process, roastDate, region ->
+                                    viewModel.updateCoffeeBag(bag.copy(
+                                        roasterId = roasterId,
+                                        name = name,
+                                        origin = origin,
+                                        variety = variety,
+                                        process = process,
+                                        roastDate = roastDate,
+                                        region = region
+                                    ))
+                                }
                             )
                         }
-                    }
-                    CoffeeFormType.BAG_DETAIL -> {
-                        selectedBag?.let { bag ->
-                            val roaster = roasters.find { it.id == bag.roasterId }
-                            BagDetail(
-                                bag = bag,
-                                roaster = roaster,
-                                onEditBag = { activeForm = CoffeeFormType.EDIT_BAG },
-                                onDeleteBag = { showDeleteDialog = bag }
-                            )
+                        CoffeeFormType.BREW_DETAIL -> {
+                            selectedBrew?.let { brew ->
+                                val bag = bags.find { it.id == brew.bagId }
+                                val roaster = roasters.find { it.id == bag?.roasterId }
+                                BrewDetail(
+                                    brew = brew,
+                                    bag = bag,
+                                    roaster = roaster,
+                                    onEditBrew = viewModel::editSelected,
+                                    onDeleteBrew = viewModel::requestDelete
+                                )
+                            }
                         }
-                    }
-                    CoffeeFormType.ROASTER_DETAIL -> {
-                        selectedRoaster?.let { roaster ->
-                            RoasterDetail(
-                                roaster = roaster,
-                                onEditRoaster = { activeForm = CoffeeFormType.EDIT_ROASTER },
-                                onDeleteRoaster = { showDeleteDialog = roaster }
-                            )
+                        CoffeeFormType.BAG_DETAIL -> {
+                            selectedBag?.let { bag ->
+                                val roaster = roasters.find { it.id == bag.roasterId }
+                                BagDetail(
+                                    bag = bag,
+                                    roaster = roaster,
+                                    onEditBag = viewModel::editSelected,
+                                    onDeleteBag = viewModel::requestDelete
+                                )
+                            }
                         }
+                        CoffeeFormType.ROASTER_DETAIL -> {
+                            selectedRoaster?.let { roaster ->
+                                RoasterDetail(
+                                    roaster = roaster,
+                                    onEditRoaster = viewModel::editSelected,
+                                    onDeleteRoaster = viewModel::requestDelete
+                                )
+                            }
+                        }
+                        else -> {}
                     }
-                    else -> {}
                 }
             }
         }
 
-        showDeleteDialog?.let { item ->
+        if (uiState.confirmingDelete) {
             AlertDialog(
-                onDismissRequest = { showDeleteDialog = null },
+                onDismissRequest = viewModel::cancelDelete,
                 title = { Text("Delete Item") },
                 text = { Text("Are you sure you want to delete this item? This action cannot be undone.") },
                 confirmButton = {
-                    TextButton(onClick = {
-                        when (item) {
-                            is CoffeeBrew -> viewModel.deleteBrew(item)
-                            is CoffeeBag -> viewModel.deleteCoffeeBag(item)
-                            is Roaster -> viewModel.deleteRoaster(item)
-                        }
-                        showDeleteDialog = null
-                        activeForm = CoffeeFormType.NONE
-                    }) {
+                    TextButton(onClick = viewModel::confirmDelete) {
                         Text("Delete", color = MaterialTheme.colorScheme.error)
                     }
                 },
                 dismissButton = {
-                    TextButton(onClick = { showDeleteDialog = null }) {
+                    TextButton(onClick = viewModel::cancelDelete) {
                         Text("Cancel")
                     }
                 }
